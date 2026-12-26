@@ -17,6 +17,13 @@ test("部署页：Argo 是协议列表里的一个 chip，配置卡默认隐藏"
   assert.ok(app.includes("classList.toggle('hidden', !argoOn)"), "Argo 卡显隐没接上");
 });
 
+test("部署页：内核按协议自动选择并显示，冲突禁用部署", () => {
+  assert.ok(app.includes('id="kernelHint"'), "缺少内核提示");
+  assert.ok(app.includes("按所选协议自动选择"), "缺少自动选内核说明");
+  assert.ok(app.includes("没有单个内核能同时装下所选协议"), "缺少冲突提示");
+  assert.ok(app.includes("btn.disabled = true"), "冲突时应禁用部署按钮");
+});
+
 test("部署页：日志框有空态占位和状态标签，不再塌成一条细线", () => {
   assert.ok(app.includes('id="deployLog"'));
   assert.ok(app.includes("log-box"), "缺少 log-box 高度类");

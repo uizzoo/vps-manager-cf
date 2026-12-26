@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { assignPorts, buildDeployPlan, extractLinks, LINKS_COMMANDS, linksToNodes, normalizeOptions, normalizePortList, PROTOCOLS, splitAssignedPorts } from "../src/deploy.mjs";
+import { assignPorts, buildDeployPlan, extractLinks, kernelConflict, LINKS_COMMANDS, linksToNodes, normalizeOptions, normalizePortList, PROTOCOLS, selectKernel, splitAssignedPorts } from "../src/deploy.mjs";
 
 // sbm 的 sbm sub 就是 base64，节点名是中文——守住「中文名不能把订阅判成非 base64」这个回归。
 const B64 = "YW55dGxzOi8vNmY4NWMyMjg4NTlmNzZhMkAxMDguMTg2LjIwMi40NDoxOTg3OD9pbnNlY3VyZT0xJnNlY3VyaXR5PXRscyZzbmk9d3d3LmFwcGxlLmNvbSZ0eXBlPXRjcCZoZWFkZXJUeXBlPW5vbmUjdm1uZXQt5Y2X5p6BLUFueVRMUwpoeXN0ZXJpYTI6Ly8wNzU4OWY5YTA5YTFlODNlQDEwOC4xODYuMjAyLjQ0OjE5ODc5P3NuaT13d3cuYXBwbGUuY29tI3ZtbmV0LeWNl+aegS1IWTIK";
@@ -20,18 +20,48 @@ test("extractLinks 支持 base64 订阅与明文兜底混合输出", () => {
   assert.ok(links.some((link) => link.startsWith("vless://fallback.example:443")));
 });
 
-test("sbm 部署命令用协议环境变量 + rep 覆盖安装，不用 MMB_*", () => {
+test("sbm 自动选内核：xhttp+hy2 走 xray（xrpt），绝不用 vxpt 冒充 XHTTP", () => {
   const plan = buildDeployPlan(
     { host: "1.2.3.4", name: "南极" },
-    { script: "sbm", protocols: ["vless-xhttp-reality", "hy2"], ports: { tcp: [19877], udp: [19879] }, argoMode: "quick", nodeName: "vmnet-南极" },
+    { script: "sbm", protocols: ["vless-xhttp-reality", "hy2"], ports: { tcp: [19877], udp: [19879] }, argoMode: "quick", argoTransport: "ws", nodeName: "vmnet-南极" },
     {}
   );
-  assert.match(plan.command, /vxpt=19877/);
-  assert.match(plan.command, /hypt=19879/);
+  assert.equal(plan.options.kernel, "xray");
+  assert.match(plan.command, /KERNEL=xray xrpt=19877 hypt=19879/);
+  assert.equal(plan.command.indexOf("vxpt="), -1);
   assert.ok(plan.command.indexOf("name='vmnet-南极'") >= 0);
   assert.match(plan.command, /bash '\/tmp\/vpsm-sbm-install-[a-z0-9]+\.sh' rep < \/dev\/null/);
   assert.equal(plan.command.indexOf(" ins "), -1);
   assert.equal(plan.command.indexOf("MMB_"), -1);
+  // 单内核：清 sing-box / mihomo 旧节点
+  assert.match(plan.command, /sbm delall/);
+  assert.match(plan.command, /mmb rm/);
+});
+
+test("sbm 自动选内核矩阵：sing-box 优先，xhttp 混 anytls/snell 走 mihomo", () => {
+  assert.equal(selectKernel(["anytls", "hy2", "tuic", "snell", "vless-ws-tls", "vless-reality"]), "singbox");
+  assert.equal(selectKernel(["vless-xhttp-reality", "vless-reality", "hy2", "tuic"]), "xray");
+  assert.equal(selectKernel(["vless-xhttp-reality", "anytls"]), "mihomo");
+  assert.equal(selectKernel(["vless-xhttp-reality", "snell"]), "mihomo");
+  assert.equal(selectKernel(["vless-xhttp-reality", "vless-ws-tls"]), "mihomo");
+  // Argo xhttp 传输排除 sing-box
+  assert.equal(selectKernel(["hy2"], "quick", "xhttp"), "xray");
+  assert.equal(selectKernel(["anytls"], "quick", "xhttp"), "mihomo");
+  assert.equal(selectKernel(["anytls"], "quick", "ws"), "singbox");
+  const plan = buildDeployPlan({ host: "1.2.3.4", name: "x" }, { script: "sbm", protocols: ["vless-xhttp-reality", "anytls"], ports: { tcp: [443, 8443] } }, {});
+  assert.equal(plan.options.kernel, "mihomo");
+  assert.match(plan.command, /KERNEL=mihomo MMB_PROTOCOLS='vless-xhttp-reality,anytls'/);
+  assert.match(plan.command, /MMB_PORTS='vless-xhttp-reality=443,anytls=8443'/);
+  const sing = buildDeployPlan({ host: "1.2.3.4", name: "x" }, { script: "sbm", protocols: ["anytls", "snell"], ports: { tcp: [8443, 1001] } }, {});
+  assert.equal(sing.options.kernel, "singbox");
+  assert.match(sing.command, /KERNEL=singbox anypt=8443 snpt=1001 sn_version=6/);
+});
+
+test("无单内核全支持时冲突提示列明各内核不支持项", () => {
+  const msg = kernelConflict(["no-such-proto"]);
+  assert.match(msg, /没有单个内核/);
+  assert.match(msg, /sing-box 不支持/);
+  assert.match(msg, /取消勾选/);
 });
 
 test("fscarmen 覆盖安装：检测到旧安装先 -u 卸载，再正常安装", () => {
