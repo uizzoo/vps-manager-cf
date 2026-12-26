@@ -3,6 +3,16 @@
 和旧版 Node 版是同一套东西：粘贴识别 VPS → 网页里 SSH 上去装 sbm/fscarmen → 读回节点 → 推到 Sub-Store。
 区别只有「跑在哪」：这里是 **Worker + D1 + Durable Objects（WebSSH）+ 静态资源**，不用 Containers，也不用长期在线的 VPS 面板。
 
+## 截图
+
+> 截图为演示数据（example 域名），非真实服务器。
+
+![VPS 列表与部署](docs/screenshots/deploy.png)
+
+![WebSSH 长连接终端](docs/screenshots/terminal.png)
+
+<img src="docs/screenshots/deploy-mobile.png" alt="部署页（手机端）" width="360">
+
 ## 为什么 Worker 能 SSH（实测结论）
 
 - workerd 提供 `cloudflare:sockets` 的 TCP 客户端（`node:net` 只有客户端 Socket），所以能连任意 22 端口；
