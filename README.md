@@ -81,7 +81,7 @@ database_name = "vps-manager"
 database_id = "把这里换成你的 D1 database_id"
 ```
 
-在 GitHub 网页上直接编辑提交即可。**这一步没做，部署会失败或连不上数据库。** 其余绑定（`ASSETS` 静态资源、`SSH_SESSIONS` Durable Object、`nodejs_compat`、每分钟 Cron）都已写在 `wrangler.toml` 里，部署时自动生效，不用在控制台逐个添加。
+在 GitHub 网页上直接编辑提交即可。**这一步没做，部署会失败或连不上数据库。** 其余绑定（`ASSETS` 静态资源、`SSH_SESSIONS` Durable Object、`nodejs_compat`、每 5 分钟 Cron）都已写在 `wrangler.toml` 里，部署时自动生效，不用在控制台逐个添加。
 
 ### 第 3 步：在 D1 控制台建表（执行迁移 SQL）
 
@@ -122,7 +122,7 @@ database_id = "把这里换成你的 D1 database_id"
 | `ASSETS` | 静态资源 | `web/` 目录 |
 | `SSH_SESSIONS` | Durable Object | `SshSession` 类 |
 
-**设置 → 触发器（Triggers）** 里应有一条 Cron `* * * * *`（每分钟收尾部署状态、按设置间隔推送 Sub-Store）。没有就手动添加同一条。
+**设置 → 触发器（Triggers）** 里应有一条 Cron `*/5 * * * *`（每 5 分钟收尾部署状态、按设置间隔推送 Sub-Store；单轮限量限时，避免 Worker 被杀）。没有就手动添加同一条。
 
 ### 第 7 步：绑定自定义域名（可选）
 
@@ -179,7 +179,7 @@ npm run dev        # http://127.0.0.1:8788 ，D1 走本地 sqlite
 - Worker CPU 默认 30 秒/请求：单次 SSH 命令别跑太久（一次性命令限制 120 秒，轮询本身很快）；
 - WebSSH 需要 Durable Objects 绑定（部署自动迁移）；xterm.js 走 CDN，离线/被墙时退到备用终端；
 - 密码/私钥明文存 D1（和 Node 版一样，属于自用面板），要更稳可以后续加 KMS 或改存 Workers Secrets；
-- 定时任务只做「把已存节点推到 Sub-Store」，不会主动连 VPS 拉新链接（Cron 每分钟触发，Sub-Store 推送间隔在设置里调整）。
+- 定时任务只做「把已存节点推到 Sub-Store」，不会主动连 VPS 拉新链接（Cron 每 5 分钟触发，Sub-Store 推送间隔在设置里调整）。
 
 ## 端口范围写法
 
