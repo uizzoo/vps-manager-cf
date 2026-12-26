@@ -1,0 +1,19 @@
+{
+  "name": "vps-manager-cf",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "patch": "node scripts/patch-ssh2.mjs",
+    "dev": "npm run patch && wrangler dev",
+    "dev:local": "npm run patch && wrangler dev --local",
+    "deploy": "npm run patch && wrangler deploy",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

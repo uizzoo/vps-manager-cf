@@ -1,0 +1,25 @@
+name = "vps-manager"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "./web"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vps-manager"
+database_id = "YOUR_D1_DATABASE_ID"
+
+[triggers]
+crons = ["* * * * *"]
+
+[dev]
+port = 8788
