@@ -241,6 +241,7 @@ function renderDeploy(body) {
     '<div class="proto-group" data-proto-group="udp"><span class="proto-group-label">UDP</span><div class="chips">' + chipHtml(protocols.filter((item) => item.kind === 'udp')) + '</div></div>' +
     '<div class="proto-group" data-proto-group="argo"><span class="proto-group-label">Argo</span><div class="chips"><span class="chip' + (argoOn ? ' on' : '') + '" data-proto="argo">Argo 隧道</span></div></div>' +
     '</div>' +
+    '<div class="hint" id="kernelHint" style="margin-top:8px"></div>' +
     '<div class="hint" style="margin-top:8px">点一下选中/取消。TCP、UDP、Argo 分开显示；端口按各块里协议从左到右的顺序对应。TCP 端口只用于 TCP 协议，UDP 端口只用于 UDP 协议，不能混用。</div>' +
     '<div class="port-inputs">' +
     '<label class="field"><span>TCP 端口</span><input type="text" id="depTcp" value="' + esc(tcpValue) + '" placeholder="例如 443,2053 或 10000-10010（按上面 TCP 协议从左到右）"></label>' +
@@ -257,7 +258,7 @@ function renderDeploy(body) {
     '</select></label>' +
     '<label class="field"><span>隧道 token（固定隧道用）</span>' + pwInput('id="depArgoToken" placeholder="' + (saved.hasArgoToken ? '已保存，留空沿用' : 'eyJ...') + '"') + '</label>' +
     '<label class="field"><span>对外域名（固定隧道用）</span><input type="text" id="depArgoDomain" placeholder="argo.example.com"></label>' +
-    '</div><label class="field"><span>Argo 节点传输</span><select id="depArgoTransport"><option value="xhttp">xhttp</option><option value="ws">ws</option></select></label></div>' +
+    '</div><label class="field"><span>Argo 节点传输</span><select id="depArgoTransport"><option value="ws">ws</option><option value="xhttp">xhttp</option></select></label></div>' +
 
     '<div class="card"><h3>节点参数</h3><div class="grid-3">' +
     '<label class="field"><span>节点名前缀</span><input type="text" id="depNodeName" value="' + esc(saved.nodeName || defaults.nodeNamePrefix || '') + '" placeholder="HK-01"></label>' +
@@ -300,12 +301,51 @@ function renderDeploy(body) {
     });
   };
   syncOrder();
+  // 内核自动选（与服务端 selectKernel 同规则）：sing-box 优先，含 XHTTP 选 xray，
+  // XHTTP 混 anytls/snell/ws 选 mihomo；无单内核全支持时提示冲突并禁用部署。
+  const syncKernel = () => {
+    const hint = el('kernelHint');
+    const btn = el('btnDeploy');
+    if (!hint) return;
+    if (el('depScript').value !== 'sbm') {
+      hint.textContent = '';
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const kernels = state.meta.kernels || [];
+    const transport = el('depArgoTransport') ? el('depArgoTransport').value : 'ws';
+    const fits = kernels.filter((kernel) =>
+      [...selected].every((id) => {
+        const meta = protocols.find((item) => item.id === id);
+        return meta && (meta.kernels || []).includes(kernel.id);
+      }) && (!argoOn || (kernel.argoTransports || []).includes(transport))
+    ).map((kernel) => kernel.id);
+    const chosenKernel = ['singbox', 'xray', 'mihomo'].find((id) => fits.includes(id));
+    if (chosenKernel) {
+      const label = (kernels.find((kernel) => kernel.id === chosenKernel) || {}).label || chosenKernel;
+      hint.textContent = '内核：' + label + '（按所选协议自动选择，一次部署只用一个内核）';
+      if (btn) btn.disabled = false;
+    } else {
+      const parts = kernels.map((kernel) => {
+        const unsupported = [...selected].filter((id) => {
+          const meta = protocols.find((item) => item.id === id);
+          return !meta || !(meta.kernels || []).includes(kernel.id);
+        }).map((id) => (protocols.find((item) => item.id === id) || {}).label || id);
+        if (argoOn && !(kernel.argoTransports || []).includes(transport)) unsupported.push('Argo ' + transport + ' 传输');
+        return kernel.label + ' 不支持：' + unsupported.join('、');
+      });
+      hint.textContent = '没有单个内核能同时装下所选协议。' + parts.join('；') + '。请取消勾选冲突协议后重试。';
+      if (btn) btn.disabled = true;
+    }
+  };
+  syncKernel();
   body.querySelectorAll('[data-proto]').forEach((chip) => {
     chip.onclick = () => {
       const id = chip.dataset.proto;
       if (id === 'argo') {
         argoOn = !argoOn;
         syncArgo();
+        syncKernel();
         return;
       }
       if (selected.has(id)) {
@@ -316,13 +356,16 @@ function renderDeploy(body) {
         chip.classList.add('on');
       }
       syncOrder();
+      syncKernel();
     };
   });
 
   if (el('depTcp')) el('depTcp').oninput = syncOrder;
   if (el('depUdp')) el('depUdp').oninput = syncOrder;
 
+  el('depScript').onchange = () => { syncHint(); syncKernel(); };
   el('depArgoMode').onchange = syncArgo;
+  if (el('depArgoTransport')) el('depArgoTransport').onchange = syncKernel;
 
   // 回填上次这台机器用过的部署参数（后端存在 vps.deployOptions）。
   const fill = (id, value) => {
@@ -336,6 +379,7 @@ function renderDeploy(body) {
   fill('depArgoTransport', saved.argoTransport);
   syncOrder();
   syncArgo();
+  syncKernel();
   renderDeployLog(vps.id);
   if (saved.savedAt) {
     const hint = el('deployHint');
