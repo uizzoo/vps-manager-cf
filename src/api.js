@@ -91,7 +91,7 @@ function uniqueStamp() {
 
 // 把一条还在 running 的部署收尾：拿到退出码就落状态，进程消失超过 20 秒且没有退出码也算失败。
 // 成功时顺手同步节点，保证列表里马上能看到链接。
-async function settleDeployment(store, dep, pollOverride) {
+async function settleDeployment(store, dep, pollOverride, options = {}) {
   if (!dep || dep.status !== "running") return null;
   const row = await store.getVpsRow(dep.vps_id);
   if (!row) {
@@ -104,7 +104,7 @@ async function settleDeployment(store, dep, pollOverride) {
   let poll = pollOverride;
   if (!poll) {
     try {
-      poll = await pollLog(row, pathsFromDeployment(dep), 0);
+      poll = await pollLog(row, pathsFromDeployment(dep), 0, options.timeoutMs);
     } catch (error) {
       // 连不上就先保持 running；超过 15 分钟仍连不上，判失败并附上报错，免得界面永远转圈。
       if (elapsed > 15 * 60 * 1000) {
@@ -140,7 +140,7 @@ async function settleDeployment(store, dep, pollOverride) {
   let finalError = detail;
   if (status === "ok") {
     try {
-      const result = await syncVps(store, row, { script: dep.script, deploymentId: dep.id });
+      const result = await syncVps(store, row, { script: dep.script, deploymentId: dep.id, timeoutMs: options.timeoutMs });
       text += "\n# 已同步 " + result.nodes + " 个节点" + (result.pushed ? "，并更新 Sub-Store：「" + result.pushed.name + "」" : "") + "\n";
     } catch (error) {
       finalStatus = "sync_error";

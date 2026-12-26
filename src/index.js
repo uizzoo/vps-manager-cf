@@ -2,16 +2,19 @@ import "./shim.js";
 import { SCHEMA, createStore } from "./db.js";
 import { routeApi, settleDeployment } from "./api.js";
 import { pushAll } from "./sync.js";
+import { runScheduled } from "./scheduled.js";
 import { ensureAuth, verifyPassword, createSession, readSession, parseCookies, sessionCookie, SESSION_TTL } from "./auth.js";
-import { SshSession, encodeVpsHeader } from "./webssh.js";
+import { encodeVpsHeader } from "./webssh.js";
+import { SshSessionV2 } from "./webssh-do.js";
 
-export { SshSession };
+export { SshSessionV2 };
 
 let schemaReady = null;
 function ensureSchema(DB) {
   if (!schemaReady) {
     schemaReady = (async () => {
-      for (const statement of SCHEMA) await DB.prepare(statement).run();
+      if (typeof DB.batch === "function") await DB.batch(SCHEMA.map((s) => DB.prepare(s)));
+      else for (const statement of SCHEMA) await DB.prepare(statement).run();
       // 旧版只执行过 0001 迁移时，CREATE TABLE IF NOT EXISTS 不会补新列。
       // 启动时幂等补列，兼容已执行 0002 的数据库。
       try {
@@ -47,25 +50,11 @@ export default {
   async scheduled(event, env, ctx) {
     await ensureSchema(env.DB);
     const store = createStore(env.DB);
-    // 没人轮询的部署也在这里收尾，状态不会永远停在「部署中」。
-    for (const dep of await store.listRunningDeployments()) {
-      try {
-        await settleDeployment(store, dep);
-      } catch {
-        // 连不上就留给下一轮。
-      }
-    }
-    const settings = await store.publicSettings();
-    if (!settings.sync.autoSync || !settings.substore.backend) return;
-    const intervalMs = Math.max(60000, Number(settings.sync.intervalMs) || 300000);
-    const lastAttempt = Date.parse(await store.getSetting("sync.lastAttemptAt") || "") || 0;
-    if (lastAttempt && Date.now() - lastAttempt < intervalMs) return;
-    await store.setSetting("sync.lastAttemptAt", new Date().toISOString());
-    try {
-      await pushAll(store);
-    } catch (error) {
-      await store.logEvent("substore", "定时推送失败：" + error.message, null);
-    }
+    // 限量+预算+防重叠，见 scheduled.js；没人轮询的部署也在这里收尾。
+    await runScheduled(store, {
+      settle: (s, dep, opts) => settleDeployment(s, dep, null, opts),
+      push: (s, opts) => pushAll(s, opts)
+    });
   },
 
   async fetch(request, env, ctx) {

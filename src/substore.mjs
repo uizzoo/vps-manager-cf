@@ -35,7 +35,7 @@ export async function request(base, token, method, path, body) {
   const safeMethods = new Set(['GET', 'HEAD', 'DELETE']);
   try {
     for (;;) {
-      res = await fetch(current, init);
+      res = await fetch(current, { ...init, signal: AbortSignal.timeout(10000) });
       const status = res.status;
       if (![301, 302, 303, 307, 308].includes(status)) break;
       const location = res.headers.get('location');

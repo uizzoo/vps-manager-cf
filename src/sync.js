@@ -122,7 +122,7 @@ export async function pushShared(store, client, settings) {
   return { name, count: built.count };
 }
 
-export async function pushAll(store) {
+export async function pushAll(store, options = {}) {
   const settings = await store.getSubStoreSettings();
   if (!settings.mode || settings.mode === "off") return { skipped: true };
   const client = createClient(settings);
@@ -132,7 +132,11 @@ export async function pushAll(store) {
     const results = [];
     const existing = await client.listNames();
     const extra = settings.collection ? { collection: settings.collection } : {};
-    for (const vps of await store.listVps()) {
+    const all = await store.listVps();
+    const cursor = Math.max(0, Number(options.cursor) || 0);
+    const limit = Number(options.limit) > 0 ? Number(options.limit) : all.length;
+    const batch = all.slice(cursor, cursor + limit);
+    for (const vps of batch) {
       const nodes = await store.listNodes(vps.id);
       const name = subscriptionName(vps, defaults);
       if (!nodes.length) {
@@ -146,7 +150,8 @@ export async function pushAll(store) {
       await upsertSubscription(client, name, nodes.map((node) => node.uri).join("\n") + "\n", extra);
       results.push({ name, count: nodes.length });
     }
-    return { pushed: results };
+    const nextCursor = cursor + batch.length < all.length ? cursor + batch.length : 0;
+    return { pushed: results, nextCursor };
   }
   return { pushed: await pushShared(store, client, settings) };
 }

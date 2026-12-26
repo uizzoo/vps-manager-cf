@@ -251,7 +251,7 @@ export async function startDetached(vps, paths, script) {
   return true;
 }
 
-export async function pollLog(vps, paths, after) {
+export async function pollLog(vps, paths, after, timeoutMs) {
   const offset = Math.max(0, Number(after) || 0);
   const marker = String(paths.script || "").split("/").pop();
   const command = [
@@ -262,7 +262,7 @@ export async function pollLog(vps, paths, after) {
     "if [ -f " + shellQuote(paths.exit) + " ]; then printf 'state=done\\n'; printf 'exit=%s\\n' \"$(cat " + shellQuote(paths.exit) + " 2>/dev/null)\"",
     "else if ps 2>/dev/null | grep -F " + shellQuote(marker) + " | grep -v grep >/dev/null 2>&1; then printf 'state=running\\n'; else printf 'state=gone\\n'; fi; fi"
   ].join("; ");
-  const result = await exec(vps, command, { timeoutMs: 30000 });
+  const result = await exec(vps, command, { timeoutMs: Math.min(30000, Math.max(2000, Number(timeoutMs) || 30000)) });
   const raw = result.stdout || "";
   const index = raw.indexOf("__VPSM_META__");
   const body = index >= 0 ? raw.slice(0, index) : raw;
