@@ -3,6 +3,8 @@
 和旧版 Node 版是同一套东西：粘贴识别 VPS → 网页里 SSH 上去装 sbm/fscarmen → 读回节点 → 推到 Sub-Store。
 区别只有「跑在哪」：这里是 **Worker + D1 + Durable Objects（WebSSH）+ 静态资源**，不用 Containers，也不用长期在线的 VPS 面板。
 
+sbm 部署一次只用一个内核，按勾选协议自动选择（部署页会显示）：sing-box 能装优先 sing-box（无 XHTTP）；含 XHTTP 且其余协议 xray 支持时选 xray；XHTTP 混 anytls/snell/ws 时选 mihomo。部署会清掉另外两套内核的旧节点。
+
 ## 截图
 
 > 截图为演示数据（example 域名），非真实服务器。
