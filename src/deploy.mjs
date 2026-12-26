@@ -314,14 +314,10 @@ function buildSbmCommand(options, ctx) {
   const quotedScript = shellQuote(remoteScript);
   const steps = [
     BOOTSTRAP_HEADER,
-    FETCH_SCRIPT(ctx.installUrl, remoteScript, ctx.fallbackUrl),
-    'log ' + shellQuote('运行 sbm 安装脚本（KERNEL=' + kernel + '，单内核覆盖安装）'),
-    env.join(" ") + " bash " + quotedScript + " rep < /dev/null",
-    "code=$?",
-    'log "安装脚本退出码 $code"',
-    '[ "$code" -eq 0 ] || exit $code'
+    FETCH_SCRIPT(ctx.installUrl, remoteScript, ctx.fallbackUrl)
   ];
-  // 单内核：清掉另外两套的旧节点，避免上次部署的节点残留并存。
+  // 单内核：安装前先清掉另外两套的旧节点。必须在安装前清，否则切内核时
+  // 旧套件还占着同端口（如 hy2 8443），新内核会因端口冲突装失败。
   // 只在确有节点记录时 delall，新机空套件不误报。
   const clearDelall = (bin, baseDir, label) => {
     steps.push(
@@ -336,17 +332,29 @@ function buildSbmCommand(options, ctx) {
   if (kernel !== 'mihomo') {
     steps.push(
       'if command -v mmb >/dev/null 2>&1; then',
-      '  for p in vless-reality vless-xhttp-reality vless-ws-tls anytls hy2 tuic snell; do',
+      '  for p in vless-reality vless-xhttp-reality vless-ws-tls vless-argo anytls hy2 tuic snell; do',
       '    printf "y\\n" | mmb rm "$p" >/dev/null 2>&1 || true',
       '  done',
+      '  mmb argo stop >/dev/null 2>&1 || true',
+      '  mmb service stop >/dev/null 2>&1 || true',
       'fi'
     );
-  } else {
-    // mihomo 的 mmb add 只覆盖勾选协议，未勾选的旧协议要逐个删。
+  }
+  steps.push(
+    'log ' + shellQuote('运行 sbm 安装脚本（KERNEL=' + kernel + '，单内核覆盖安装）'),
+    env.join(" ") + " bash " + quotedScript + " rep < /dev/null",
+    "code=$?",
+    'log "安装脚本退出码 $code"',
+    '[ "$code" -eq 0 ] || exit $code'
+  );
+  if (kernel === 'mihomo') {
+    // mihomo 的 mmb add 只覆盖勾选协议，未勾选的旧协议（含旧 Argo）要逐个删。
     const stale = PROTOCOLS.map((item) => item.id).filter((id) => !options.protocols.includes(id));
+    if (options.argoMode === 'none') stale.push('vless-argo');
     if (stale.length) {
       steps.push(
         'for p in ' + stale.join(' ') + '; do printf "y\\n" | mmb rm "$p" >/dev/null 2>&1 || true; done',
+        ...(options.argoMode === 'none' ? ['mmb argo stop >/dev/null 2>&1 || true'] : []),
         'mmb apply < /dev/null || true'
       );
     }
