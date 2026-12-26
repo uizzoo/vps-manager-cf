@@ -5,7 +5,7 @@ export const SCRIPTS = [
   {
     id: 'sbm',
     label: 'sbm（singbox-manager）',
-    hint: '支持 vless+xhttp+reality、anytls、hy2、tuic、snell；自带 Sub-Store 上报与链接导出。',
+    hint: '一次部署只用一个内核：sing-box（无 XHTTP）/ xray（XHTTP、hy2、tuic）/ mihomo（协议最全）；自带 Sub-Store 上报与链接导出。',
     protocols: ['vless-xhttp-reality', 'vless-reality', 'vless-ws-tls', 'anytls', 'hy2', 'tuic', 'snell'],
     defaultBase: 'https://raw.githubusercontent.com/uizzoo/singbox-manager/main',
     fallbackBase: 'https://dl.hand.cc.cd'
@@ -19,16 +19,59 @@ export const SCRIPTS = [
   }
 ];
 
-export const PROTOCOLS = [
-  { id: "vless-xhttp-reality", label: "VLESS + XHTTP + REALITY", kind: "tcp", defaultPort: 443, sbm: "vless-xhttp-reality", env: "vxpt", fscarmen: "b" },
-  { id: "vless-reality", label: "VLESS + REALITY (tcp)", kind: "tcp", defaultPort: 8443, sbm: "vless-reality", env: "vlrt", fscarmen: "b" },
-  { id: "vless-ws-tls", label: "VLESS + WS + TLS", kind: "tcp", defaultPort: 2053, sbm: "vless-ws-tls", env: "wspt", fscarmen: "i" },
-  { id: "anytls", label: "AnyTLS", kind: "tcp", defaultPort: 8443, sbm: "anytls", env: "anypt", fscarmen: "l" },
-  { id: "hy2", label: "Hysteria2", kind: "udp", defaultPort: 8443, sbm: "hy2", env: "hypt", fscarmen: "c" },
-  { id: "tuic", label: "TUIC v5", kind: "udp", defaultPort: 8443, sbm: "tuic", env: "tupt", fscarmen: "d" },
-  { id: "snell", label: "Snell v6", kind: "tcp", defaultPort: 1001, sbm: "snell", env: "snpt", fscarmen: "n" }
+// sbm 一次部署只用一个内核（KERNEL=singbox|xray|mihomo），协议支持矩阵：
+// - sing-box 套：无 XHTTP（vxpt 是 VLESS+XUDP，不是 XHTTP）；
+// - xray 套：xrpt=XHTTP、vlrt、hypt、tupt（hy2/tuic 走官方辅助核心），无 anytls/snell/ws 直连；
+// - mihomo 套：以下协议全支持，走 MMB_PROTOCOLS/MMB_PORTS。
+export const KERNELS = [
+  { id: 'singbox', label: 'sing-box', argoTransports: ['ws'] },
+  { id: 'xray', label: 'xray', argoTransports: ['xhttp', 'ws'] },
+  { id: 'mihomo', label: 'mihomo', argoTransports: ['xhttp', 'ws'] }
 ];
-export const DEFAULT_PROTOCOLS = ['vless-xhttp-reality', 'anytls', 'hy2', 'tuic'];
+export const PROTOCOLS = [
+  { id: "vless-xhttp-reality", label: "VLESS + XHTTP + REALITY", kind: "tcp", defaultPort: 443, kernels: ['xray', 'mihomo'], env: { xray: "xrpt" }, fscarmen: "b" },
+  { id: "vless-reality", label: "VLESS + REALITY (tcp)", kind: "tcp", defaultPort: 8443, kernels: ['singbox', 'xray', 'mihomo'], env: { singbox: "vlrt", xray: "vlrt" }, fscarmen: "b" },
+  { id: "vless-ws-tls", label: "VLESS + WS + TLS", kind: "tcp", defaultPort: 2053, kernels: ['singbox', 'mihomo'], env: { singbox: "wspt" }, fscarmen: "i" },
+  { id: "anytls", label: "AnyTLS", kind: "tcp", defaultPort: 8443, kernels: ['singbox', 'mihomo'], env: { singbox: "anypt" }, fscarmen: "l" },
+  { id: "hy2", label: "Hysteria2", kind: "udp", defaultPort: 8443, kernels: ['singbox', 'xray', 'mihomo'], env: { singbox: "hypt", xray: "hypt" }, fscarmen: "c" },
+  { id: "tuic", label: "TUIC v5", kind: "udp", defaultPort: 8443, kernels: ['singbox', 'xray', 'mihomo'], env: { singbox: "tupt", xray: "tupt" }, fscarmen: "d" },
+  { id: "snell", label: "Snell v6", kind: "tcp", defaultPort: 1001, kernels: ['singbox', 'mihomo'], env: { singbox: "snpt" }, fscarmen: "n" }
+];
+export const DEFAULT_KERNEL = 'singbox';
+export const DEFAULT_PROTOCOLS_BY_KERNEL = {
+  singbox: ['anytls', 'hy2', 'tuic'],
+  xray: ['vless-xhttp-reality', 'hy2', 'tuic'],
+  mihomo: ['vless-xhttp-reality', 'anytls', 'hy2', 'tuic']
+};
+export const DEFAULT_PROTOCOLS = DEFAULT_PROTOCOLS_BY_KERNEL[DEFAULT_KERNEL];
+
+// 自动选内核（无手动选择）：sing-box 能装优先 sing-box；含 XHTTP 且其余协议
+// xray 都支持时选 xray（XHTTP 原生）；XHTTP 混 anytls/snell/ws 时只有 mihomo 全支持。
+// Argo 传输 xhttp 同样排除 sing-box。无单内核全支持时返回 null，部署拦截并提示冲突。
+export function selectKernel(protocolIds, argoMode = 'none', argoTransport = 'ws') {
+  const fits = KERNELS.filter((kernel) =>
+    protocolIds.every((id) => {
+      const meta = PROTOCOLS.find((item) => item.id === id);
+      return meta && meta.kernels.includes(kernel.id);
+    }) && (argoMode === 'none' || kernel.argoTransports.includes(argoTransport))
+  ).map((kernel) => kernel.id);
+  for (const preferred of ['singbox', 'xray', 'mihomo']) {
+    if (fits.includes(preferred)) return preferred;
+  }
+  return null;
+}
+export function kernelConflict(protocolIds, argoMode = 'none', argoTransport = 'ws') {
+  if (selectKernel(protocolIds, argoMode, argoTransport)) return '';
+  const parts = KERNELS.map((kernel) => {
+    const unsupported = protocolIds.filter((id) => {
+      const meta = PROTOCOLS.find((item) => item.id === id);
+      return !meta || !meta.kernels.includes(kernel.id);
+    }).map((id) => (PROTOCOLS.find((item) => item.id === id) || {}).label || id);
+    if (argoMode !== 'none' && !kernel.argoTransports.includes(argoTransport)) unsupported.push('Argo ' + argoTransport + ' 传输');
+    return kernel.label + ' 不支持：' + unsupported.join('、');
+  });
+  return '没有单个内核能同时装下所选协议（一次部署只用一个内核）。' + parts.join('；') + '。请取消勾选冲突协议后重试。';
+}
 
 export function shellQuote(value) {
   const text = String(value == null ? '' : value);
@@ -121,10 +164,15 @@ export function normalizeOptions(input = {}) {
   const allowed = SCRIPTS.find((item) => item.id === script).protocols;
   let protocols = Array.isArray(input.protocols) ? input.protocols.filter((id) => allowed.includes(id)) : [];
   if (!protocols.length) protocols = DEFAULT_PROTOCOLS.filter((id) => allowed.includes(id));
+  protocols = [...new Set(protocols)];
   const argoMode = ['none', 'quick', 'token'].includes(input.argoMode) ? input.argoMode : 'none';
+  const argoTransport = ['xhttp', 'ws'].includes(input.argoTransport) ? input.argoTransport : 'ws';
+  // 内核不手动选，按勾选协议自动选（见 selectKernel）；fscarmen 固定 sing-box。
+  const kernel = script === 'sbm' ? selectKernel(protocols, argoMode, argoTransport) : 'singbox';
   const ports = input.ports && typeof input.ports === 'object' ? input.ports : {};
   return {
     script,
+    kernel,
     protocols: [...new Set(protocols)],
     ports: {
       tcp: normalizePortList(ports.tcp),
@@ -133,7 +181,7 @@ export function normalizeOptions(input = {}) {
     argoMode,
     argoToken: String(input.argoToken || '').trim(),
     argoDomain: String(input.argoDomain || '').trim(),
-    argoTransport: ['xhttp', 'ws'].includes(input.argoTransport) ? input.argoTransport : 'xhttp',
+    argoTransport,
     nodeName: String(input.nodeName || '').trim().slice(0, 60),
     uuid: String(input.uuid || '').trim(),
     password: String(input.password || '').trim(),
@@ -213,38 +261,98 @@ const FETCH_SCRIPT = (url, dest, fallbackUrl) => [
 ].join("\n");
 
 function buildSbmCommand(options, ctx) {
-  // sbm 的环境变量一键安装是按协议名给变量（vlrt / vxpt ...），不是 MMB_*；
-  // MMB_* 是 mihomo 内核 mmb add 的参数，混用会让安装脚本进交互菜单、节点一个都不建。
-  const env = [];
-  for (const id of options.protocols) {
-    const meta = PROTOCOLS.find((item) => item.id === id);
-    if (!meta || !meta.env) continue;
-    env.push(meta.env + "=" + ctx.assigned[id]);
-    if (id === "snell") env.push("sn_version=6");
-  }
-  if (options.nodeName) env.push("name=" + shellQuote(options.nodeName));
-  if (options.uuid) env.push("uuid=" + shellQuote(options.uuid));
-  if (options.password) env.push("passwd=" + shellQuote(options.password));
-  if (ctx.publicIp) env.push("server_ip=" + shellQuote(ctx.publicIp));
-  if (options.argoMode !== "none") {
-    env.push("argo=1");
-    env.push("argo_pt=" + String(ctx.argoPort || 8001));
-    if (options.argoMode === "token") {
-      if (options.argoDomain) env.push("agn=" + shellQuote(options.argoDomain));
-      if (options.argoToken) env.push("agk=" + shellQuote(options.argoToken));
+  // 一次部署只用一个内核，环境变量按套件下发，混用会进交互菜单或装错协议：
+  // - singbox：vlrt/wspt/anypt/hypt/tupt/snpt（vxpt 是 XUDP，绝不能拿来装 XHTTP）；
+  // - xray：xrpt=XHTTP、vlrt、hypt、tupt；
+  // - mihomo：MMB_PROTOCOLS + MMB_PORTS + MMB_*。
+  const kernel = options.kernel;
+  const env = ["KERNEL=" + kernel];
+  if (kernel === 'mihomo') {
+    env.push("MMB_PROTOCOLS=" + shellQuote(options.protocols.join(',')));
+    const ports = options.protocols.map((id) => id + '=' + ctx.assigned[id]);
+    if (options.argoMode !== 'none') ports.push('vless-argo=' + String(ctx.argoPort || 8001));
+    env.push("MMB_PORTS=" + shellQuote(ports.join(',')));
+    if (options.protocols.includes('snell')) env.push("MMB_SNELL_VER=6");
+    if (options.nodeName) env.push("MMB_NAME=" + shellQuote(options.nodeName));
+    if (options.uuid) env.push("MMB_UUID=" + shellQuote(options.uuid));
+    if (options.password) env.push("MMB_PASSWD=" + shellQuote(options.password));
+    if (ctx.publicIp) env.push("MMB_SERVER_IP=" + shellQuote(ctx.publicIp));
+    if (options.argoMode !== 'none') {
+      env.push("MMB_ARGO_MODE=" + (options.argoMode === 'token' ? 'token' : 'quick'));
+      env.push("MMB_ARGO_TRANSPORT=" + options.argoTransport);
+      if (options.argoMode === 'token') {
+        if (options.argoDomain) env.push("MMB_ARGO_DOMAIN=" + shellQuote(options.argoDomain));
+        if (options.argoToken) env.push("MMB_ARGO_" + "TOKEN=" + shellQuote(options.argoToken));
+      }
+    }
+  } else {
+    for (const id of options.protocols) {
+      const meta = PROTOCOLS.find((item) => item.id === id);
+      env.push(meta.env[kernel] + "=" + ctx.assigned[id]);
+      if (id === 'snell') env.push("sn_version=6");
+    }
+    if (options.nodeName) env.push("name=" + shellQuote(options.nodeName));
+    if (options.uuid) env.push("uuid=" + shellQuote(options.uuid));
+    if (options.password) env.push("passwd=" + shellQuote(options.password));
+    if (ctx.publicIp) env.push("server_ip=" + shellQuote(ctx.publicIp));
+    if (options.argoMode !== 'none') {
+      env.push("argo=1", "argo_pt=" + String(ctx.argoPort || 8001));
+      if (kernel === 'xray') {
+        env.push("argo_transport=" + options.argoTransport);
+        if (options.argoMode === 'token') {
+          env.push("argo_mode=token");
+          if (options.argoDomain) env.push("endpoint_domain=" + shellQuote(options.argoDomain));
+          if (options.argoToken) env.push("argo_" + "token=" + shellQuote(options.argoToken));
+        }
+      } else if (options.argoMode === 'token') {
+        if (options.argoDomain) env.push("agn=" + shellQuote(options.argoDomain));
+        if (options.argoToken) env.push("agk=" + shellQuote(options.argoToken));
+      }
     }
   }
   const remoteScript = '/tmp/vpsm-sbm-install-' + uniqueSuffix() + '.sh';
   const quotedScript = shellQuote(remoteScript);
-  return [
+  const steps = [
     BOOTSTRAP_HEADER,
     FETCH_SCRIPT(ctx.installUrl, remoteScript, ctx.fallbackUrl),
-    'log "运行 sbm 安装脚本（rep 覆盖安装：清空旧节点重建）"',
+    'log ' + shellQuote('运行 sbm 安装脚本（KERNEL=' + kernel + '，单内核覆盖安装）'),
     env.join(" ") + " bash " + quotedScript + " rep < /dev/null",
     "code=$?",
     'log "安装脚本退出码 $code"',
-    "exit $code"
-  ].join("\n");
+    '[ "$code" -eq 0 ] || exit $code'
+  ];
+  // 单内核：清掉另外两套的旧节点，避免上次部署的节点残留并存。
+  // 只在确有节点记录时 delall，新机空套件不误报。
+  const clearDelall = (bin, baseDir, label) => {
+    steps.push(
+      'if command -v ' + bin + ' >/dev/null 2>&1 && grep -q \'"protocol"\' ' + baseDir + '/nodes.json 2>/dev/null; then',
+      '  log ' + shellQuote('单内核部署：清除 ' + label + ' 套旧节点'),
+      '  ' + bin + ' delall < /dev/null || { log ' + shellQuote(label + ' 旧节点清理失败') + '; exit 1; }',
+      'fi'
+    );
+  };
+  if (kernel !== 'singbox') clearDelall('sbm', '/usr/local/etc/singbox-manager', 'sing-box');
+  if (kernel !== 'xray') clearDelall('xm', '/usr/local/etc/xray-manager', 'xray');
+  if (kernel !== 'mihomo') {
+    steps.push(
+      'if command -v mmb >/dev/null 2>&1; then',
+      '  for p in vless-reality vless-xhttp-reality vless-ws-tls anytls hy2 tuic snell; do',
+      '    printf "y\\n" | mmb rm "$p" >/dev/null 2>&1 || true',
+      '  done',
+      'fi'
+    );
+  } else {
+    // mihomo 的 mmb add 只覆盖勾选协议，未勾选的旧协议要逐个删。
+    const stale = PROTOCOLS.map((item) => item.id).filter((id) => !options.protocols.includes(id));
+    if (stale.length) {
+      steps.push(
+        'for p in ' + stale.join(' ') + '; do printf "y\\n" | mmb rm "$p" >/dev/null 2>&1 || true; done',
+        'mmb apply < /dev/null || true'
+      );
+    }
+  }
+  steps.push('exit 0');
+  return steps.join("\n");
 }
 
 const FSCARMEN_PORT_VARS = {
@@ -350,9 +458,15 @@ export function buildDeployPlan(machine, input = {}, settings = {}) {
   const installUrl = assertHttpsUrl(options.script === 'sbm' ? sbmBase + '/install.sh' : String(settings.fscarmenUrl || script.defaultBase), '安装源');
   const fallbackUrl = options.script === 'sbm' && sbmBase === script.defaultBase ? script.fallbackBase + '/install.sh' : '';
   const ctx = { assigned, startPort, installUrl, fallbackUrl, publicIp: settings.serverIp || machine.host || '' };
+  if (options.script === 'sbm' && !options.kernel) {
+    throw new Error(kernelConflict(options.protocols, options.argoMode, options.argoTransport));
+  }
   const command = options.script === 'sbm' ? buildSbmCommand(options, ctx) : buildFscarmenCommand(options, ctx);
-
   const warnings = [];
+  if (options.script === 'sbm') {
+    const label = KERNELS.find((item) => item.id === options.kernel).label;
+    warnings.push('已按所选协议自动选择 ' + label + ' 内核（一次部署只用一个内核）。');
+  }
   if (options.script === 'fscarmen') {
     if (options.protocols.includes('vless-xhttp-reality') && options.protocols.includes('vless-reality')) warnings.push('fscarmen 只有一个 XTLS + reality 节点；同时选择 XHTTP + REALITY 与 REALITY 时只会生成一个 TCP reality 节点。');
     if (options.protocols.includes('vless-xhttp-reality')) {
@@ -424,6 +538,8 @@ export const LINKS_COMMANDS = {
   sbm: [
     'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH',
     'if command -v sbm >/dev/null 2>&1; then sbm sub 2>/dev/null || true; fi',
+    'if command -v xm >/dev/null 2>&1; then xm sub 2>/dev/null || true; fi',
+    'if command -v mmb >/dev/null 2>&1; then mmb link 2>/dev/null || true; fi',
     'grep -rhoE "(vless|vmess|trojan|hysteria2|tuic|anytls|snell|socks5)://[^ <>"]+" /usr/local/etc /etc/sing-box 2>/dev/null | sort -u || true',
     'exit 0'
   ].join("\n"),

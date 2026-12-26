@@ -1,5 +1,5 @@
 // API 路由：与 Node 版路径完全一致，前端 web/ 不用改就能跑；只有终端从 WS 换成一次性命令。
-import { buildDeployPlan, normalizePortList, splitAssignedPorts, SCRIPTS, PROTOCOLS, DEFAULT_PROTOCOLS } from "./deploy.mjs";
+import { buildDeployPlan, normalizePortList, splitAssignedPorts, SCRIPTS, PROTOCOLS, DEFAULT_PROTOCOLS, KERNELS } from "./deploy.mjs";
 import { parseVpsText } from "./parser.mjs";
 import { testBackend, createClient, removeSubscriptionIfExists } from "./substore.mjs";
 import { exec, readRemoteFile, writeRemoteFile, listDir, removeRemote, startDetached, pollLog } from "./ssh.js";
@@ -8,7 +8,8 @@ import { syncVps, pushAll, pushShared, subscriptionName } from "./sync.js";
 export const META = {
   scripts: SCRIPTS.map((item) => ({ id: item.id, label: item.label, hint: item.hint, protocols: item.protocols })),
   protocols: PROTOCOLS,
-  defaultProtocols: DEFAULT_PROTOCOLS
+  defaultProtocols: DEFAULT_PROTOCOLS,
+  kernels: KERNELS
 };
 
 function json(data, status = 200, headers = {}) {
@@ -62,7 +63,7 @@ function safeObject(text) {
 function publicDeployOptions(text) {
   const source = safeObject(text);
   const out = {};
-  for (const key of ["script", "protocols", "ports", "argoMode", "argoDomain", "argoTransport", "nodeName", "savedAt", "assigned", "startPort"]) {
+  for (const key of ["script", "kernel", "protocols", "ports", "argoMode", "argoDomain", "argoTransport", "nodeName", "savedAt", "assigned", "startPort"]) {
     if (key in source) out[key] = source[key];
   }
   if (source.uuid) out.hasUuid = true;
@@ -337,6 +338,7 @@ export async function handleApi(request, env, ctx, store, session) {
       const portSplit = splitAssignedPorts(plan.options.protocols, plan.assigned);
       const persist = {
         script: plan.options.script,
+        kernel: plan.options.kernel,
         protocols: plan.options.protocols,
         ports: plan.options.ports,
         assigned: plan.assigned,

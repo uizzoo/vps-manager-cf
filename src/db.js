@@ -36,7 +36,7 @@ export function jsonObject(text) {
 function publicDeployOptions(text) {
   const source = jsonObject(text);
   const out = {};
-  for (const key of ["script", "protocols", "ports", "argoMode", "argoDomain", "argoTransport", "nodeName", "savedAt", "assigned", "startPort"]) {
+  for (const key of ["script", "kernel", "protocols", "ports", "argoMode", "argoDomain", "argoTransport", "nodeName", "savedAt", "assigned", "startPort"]) {
     if (key in source) out[key] = source[key];
   }
   if (source.uuid) out.hasUuid = true;
@@ -247,7 +247,7 @@ export function createStore(DB) {
       },
       defaults: {
         script: values["default.script"] || "sbm",
-        protocols: jsonArray(values["default.protocols"] || '["vless-xhttp-reality","anytls","hy2","tuic"]'),
+        protocols: jsonArray(values["default.protocols"] || '["anytls","hy2","tuic"]'),
         sbmBase: (!values["default.sbmBase"] || values["default.sbmBase"] === "https://dl.hand.cc.cd") ? "https://raw.githubusercontent.com/uizzoo/singbox-manager/main" : values["default.sbmBase"],
         fscarmenUrl: values["default.fscarmenUrl"] || "https://raw.githubusercontent.com/fscarmen/sing-box/main/sing-box.sh",
         nodeNamePrefix: values["default.nodeNamePrefix"] || ""
