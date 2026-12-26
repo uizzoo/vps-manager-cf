@@ -7,6 +7,14 @@ import { clampSize, parseClientMessage, encodeVpsHeader, decodeVpsHeader } from 
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+test("SshSessionV2 继承 DurableObject 基类（普通 class 线上启动即 1101）", () => {
+  const doSrc = fs.readFileSync(path.join(root, "src/webssh-do.js"), "utf8");
+  assert.match(doSrc, /import \{ DurableObject \} from "cloudflare:workers"/);
+  assert.match(doSrc, /export class SshSessionV2 extends DurableObject/);
+  const indexSrc = fs.readFileSync(path.join(root, "src/index.js"), "utf8");
+  assert.match(indexSrc, /import \{ SshSessionV2 \} from "\.\/webssh-do\.js"/);
+});
+
 test("clampSize 限制行列范围", () => {
   assert.deepEqual(clampSize(10000, 0), { cols: 500, rows: 2 });
   assert.deepEqual(clampSize("x", "y"), { cols: 80, rows: 24 });
