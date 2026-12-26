@@ -90,6 +90,7 @@ async function api(path, options = {}) {
 }
 
 function showLogin() {
+  closeTerm();
   el('app').classList.add('hidden');
   el('login').classList.remove('hidden');
   setTimeout(() => el('password').focus(), 30);
@@ -203,6 +204,8 @@ function renderContent() {
 function renderTab() {
   const body = el('tabBody');
   if (!body) return;
+  // 切走终端标签（或切 VPS 后重渲染到别的标签）必须断开 WebSSH，别让 WS/xterm 在后台漏着。
+  if (state.tab !== 'terminal') closeTerm();
   if (state.tab === 'deploy') renderDeploy(body);
   if (state.tab === 'nodes') renderNodes(body);
   if (state.tab === 'files') renderFiles(body);
@@ -709,6 +712,7 @@ function renderInfo(body) {
     try {
       const result = await api('/api/vps/' + vps.id, { method: 'DELETE' });
       stopVpsLog(vps.id);
+      closeTerm();
       state.selected = null;
       state.detail = null;
       await refreshState();
@@ -729,10 +733,14 @@ const XTERM_CDN = [
 ];
 let xtermLoadPromise = null;
 function loadXterm() {
-  if (window.Terminal) return Promise.resolve(true);
+  if (window.Terminal && window.FitAddon) return Promise.resolve(true);
   if (xtermLoadPromise) return xtermLoadPromise;
   xtermLoadPromise = (async () => {
     for (const item of XTERM_CDN) {
+      // 已加载成功的别重复加：Terminal 在但 FitAddon 失败时，下次只补 FitAddon。
+      if (item.src && item.src.includes('addon-fit') && window.FitAddon) continue;
+      if (item.src && item.src.includes('/xterm.js') && window.Terminal) continue;
+      if (item.tag === 'link' && document.querySelector('link[href="' + item.href + '"]')) continue;
       await new Promise((resolve, reject) => {
         const node = document.createElement(item.tag);
         if (item.tag === 'link') { node.rel = item.rel; node.href = item.href; }
@@ -740,25 +748,43 @@ function loadXterm() {
         node.integrity = item.integrity;
         node.crossOrigin = 'anonymous';
         node.onload = resolve;
-        node.onerror = reject;
+        node.onerror = () => { node.remove(); reject(new Error('load failed')); };
         document.head.appendChild(node);
       });
     }
     return Boolean(window.Terminal);
-  })().catch(() => false);
+  })().catch(() => false).then((ok) => {
+    // 失败（含只缺 FitAddon）不能把 promise 永久缓存，否则之后永远退备用终端/无 fit。
+    if (!ok || !window.FitAddon) xtermLoadPromise = null;
+    return ok;
+  });
   return xtermLoadPromise;
+}
+
+function closeTerm() {
+  if (state.term && state.term.close) state.term.close();
+  state.term = null;
 }
 
 function renderTerminal(body) {
   const vps = state.detail.vps;
-  if (state.term && state.term.close) state.term.close();
-  const term = (state.term = { ws: null, xterm: null, fit: null, pingTimer: null, observer: null, closed: false });
+  closeTerm();
+  const term = (state.term = { ws: null, xterm: null, fit: null, pingTimer: null, observer: null, closed: false, connecting: false, generation: 0 });
+  // 只拆连接与渲染资源，不置 closed：重连前先调它，避免旧 xterm/observer/pingTimer 泄漏叠加。
+  term.disposeConnection = () => {
+    if (term.pingTimer) { clearInterval(term.pingTimer); term.pingTimer = null; }
+    if (term.observer) { term.observer.disconnect(); term.observer = null; }
+    try { if (term.ws) term.ws.close(); } catch (e) {}
+    term.ws = null;
+    try { if (term.xterm) term.xterm.dispose(); } catch (e) {}
+    term.xterm = null;
+    term.fit = null;
+  };
   term.close = () => {
     term.closed = true;
-    if (term.pingTimer) clearInterval(term.pingTimer);
-    if (term.observer) term.observer.disconnect();
-    try { if (term.ws) term.ws.close(); } catch (e) {}
-    try { if (term.xterm) term.xterm.dispose(); } catch (e) {}
+    term.generation += 1;
+    term.connecting = false;
+    term.disposeConnection();
   };
 
   body.innerHTML =
@@ -781,53 +807,93 @@ function renderTerminal(body) {
     const fb = el('termFallback');
     if (fb && !fb.classList.contains('hidden')) { fb.value += text; fb.scrollTop = fb.scrollHeight; }
   };
-  const setConnected = (on) => {
-    el('btnConnect').disabled = on;
-    el('btnDisconnect').disabled = !on;
-    el('btnConnect').textContent = on ? '已连接' : '连接 SSH';
+  const setConnected = (on, text) => {
+    const connectBtn = el('btnConnect');
+    const disconnectBtn = el('btnDisconnect');
+    if (!connectBtn || !disconnectBtn) return;
+    connectBtn.disabled = on;
+    disconnectBtn.disabled = !on;
+    connectBtn.textContent = text || (on ? '已连接' : '连接 SSH');
+  };
+  const stopPing = () => {
+    if (term.pingTimer) { clearInterval(term.pingTimer); term.pingTimer = null; }
   };
 
   const connect = async () => {
-    if (label()) label().textContent = '正在加载终端…';
-    const hasXterm = await loadXterm();
-    const host = el('termHost');
-    if (!host) return;
-    let cols = 80, rows = 24;
-    if (hasXterm) {
-      term.xterm = new window.Terminal({ cursorBlink: true, fontSize: 13, theme: { background: '#0d1117' }, scrollback: 5000 });
-      if (window.FitAddon) { term.fit = new window.FitAddon.FitAddon(); term.xterm.loadAddon(term.fit); }
-      term.xterm.open(host);
-      if (term.fit) { term.fit.fit(); cols = term.xterm.cols; rows = term.xterm.rows; }
-      term.xterm.onData((data) => send({ type: 'input', data }));
-      term.xterm.onResize((size) => send({ type: 'resize', cols: size.cols, rows: size.rows }));
-      term.observer = new ResizeObserver(() => { if (term.fit) term.fit.fit(); });
-      term.observer.observe(host);
-    } else {
-      host.classList.add('hidden');
-      el('termFallback').classList.remove('hidden');
-      el('termFallbackLine').classList.remove('hidden');
-    }
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = proto + '//' + location.host + '/api/vps/' + vps.id + '/terminal/ws?cols=' + cols + '&rows=' + rows;
-    const ws = new WebSocket(url);
-    term.ws = ws;
-    if (label()) label().textContent = '正在建立 SSH 连接…';
-    ws.onmessage = (event) => {
-      let msg;
-      try { msg = JSON.parse(event.data); } catch (e) { return; }
-      if (msg.type === 'output') writeOut(msg.data);
-      else if (msg.type === 'status') {
-        if (label()) label().textContent = msg.message || msg.state;
-        if (msg.state === 'connected') { setConnected(true); if (term.xterm) term.xterm.focus(); }
-        if (msg.state === 'error' || msg.state === 'closed') setConnected(false);
-      } else if (msg.type === 'exit') {
-        if (label()) label().textContent = 'shell 已退出' + (msg.code == null ? '' : '（退出码 ' + msg.code + '）');
-        setConnected(false);
+    // 双击/连点防护：加载 xterm 与建 WS 期间按钮禁用且 connecting 占位，重复调用直接返回。
+    if (term.connecting || (term.ws && term.ws.readyState <= 1)) return;
+    term.connecting = true;
+    term.closed = false;
+    const generation = ++term.generation;
+    term.disposeConnection();
+    setConnected(true, '连接中…');
+    try {
+      if (label()) label().textContent = '正在加载终端…';
+      const hasXterm = await loadXterm();
+      // await 期间用户可能已断开/切标签/切 VPS：别再往已拆除的页面上建终端与 WS。
+      if (term.closed || state.term !== term || generation !== term.generation) return;
+      const host = el('termHost');
+      if (!host) return;
+      let cols = 80, rows = 24;
+      if (hasXterm) {
+        host.classList.remove('hidden');
+        el('termFallback').classList.add('hidden');
+        el('termFallbackLine').classList.add('hidden');
+        term.xterm = new window.Terminal({ cursorBlink: true, fontSize: 13, theme: { background: '#0d1117' }, scrollback: 5000 });
+        if (window.FitAddon) { term.fit = new window.FitAddon.FitAddon(); term.xterm.loadAddon(term.fit); }
+        term.xterm.open(host);
+        if (term.fit) { term.fit.fit(); cols = term.xterm.cols; rows = term.xterm.rows; }
+        term.xterm.onData((data) => send({ type: 'input', data }));
+        term.xterm.onResize((size) => send({ type: 'resize', cols: size.cols, rows: size.rows }));
+        term.observer = new ResizeObserver(() => { if (term.fit) term.fit.fit(); });
+        term.observer.observe(host);
+      } else {
+        host.classList.add('hidden');
+        el('termFallback').classList.remove('hidden');
+        el('termFallbackLine').classList.remove('hidden');
       }
-    };
-    ws.onclose = () => { setConnected(false); if (label() && !term.closed) label().textContent = '已断开'; };
-    ws.onerror = () => { if (label()) label().textContent = '连接出错（登录可能已过期，刷新页面再试）'; };
-    term.pingTimer = setInterval(() => send({ type: 'ping' }), 25000);
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = proto + '//' + location.host + '/api/vps/' + vps.id + '/terminal/ws?cols=' + cols + '&rows=' + rows;
+      const ws = new WebSocket(url);
+      term.ws = ws;
+      if (label()) label().textContent = '正在建立 SSH 连接…';
+      ws.onmessage = (event) => {
+        if (term.ws !== ws) return;
+        let msg;
+        try { msg = JSON.parse(event.data); } catch (e) { return; }
+        if (msg.type === 'output') writeOut(msg.data);
+        else if (msg.type === 'status') {
+          if (label()) label().textContent = msg.message || msg.state;
+          if (msg.state === 'connected') { setConnected(true); if (term.xterm) term.xterm.focus(); }
+          if (msg.state === 'error' || msg.state === 'closed') { stopPing(); setConnected(false); }
+        } else if (msg.type === 'exit') {
+          if (label()) label().textContent = 'shell 已退出' + (msg.code == null ? '' : '（退出码 ' + msg.code + '）');
+          stopPing();
+          setConnected(false);
+        }
+      };
+      ws.onclose = () => {
+        if (term.ws === ws) term.ws = null;
+        stopPing();
+        setConnected(false);
+        if (label() && !term.closed && state.term === term) label().textContent = '已断开';
+      };
+      ws.onerror = () => {
+        stopPing();
+        setConnected(false);
+        if (label() && state.term === term) label().textContent = '连接出错（登录可能已过期，刷新页面再试）';
+      };
+      stopPing();
+      term.pingTimer = setInterval(() => send({ type: 'ping' }), 25000);
+    } catch (e) {
+      stopPing();
+      setConnected(false);
+      if (label() && state.term === term) label().textContent = '连接失败：' + e.message;
+    } finally {
+      if (generation === term.generation) term.connecting = false;
+      // WS 没建起来（加载期被取消/出错）时恢复按钮；WS 在途或已连上则保持禁用。
+      if (!term.ws || term.ws.readyState > 1) setConnected(false);
+    }
   };
 
   el('btnConnect').onclick = connect;

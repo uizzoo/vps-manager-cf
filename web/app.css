@@ -54,6 +54,10 @@ input[type=text], input[type=password], input[type=number], select, textarea {
 input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap input { padding-right: 40px; }
+/* label.field > span 的特异性高于 .pw-wrap，会把密码框压成 12px 灰字并加下边距；这里显式扳回来。
+   padding-right 同理用更高特异性，保证不被 input[type=...] 的 padding 简写盖掉（眼睛按钮不遮字）。 */
+label.field > span.pw-wrap { font-size: 14px; color: var(--text); margin-bottom: 0; }
+.pw-wrap > input[type=password], .pw-wrap > input[type=text] { padding-right: 40px; }
 .pw-toggle {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   display: inline-flex; align-items: center; justify-content: center;
@@ -332,6 +336,8 @@ label.field > span { display: block; font-size: 12px; color: var(--muted); margi
     border-radius: 10px;
   }
   .pw-wrap input { padding-right: 46px; }
+  .pw-wrap > input[type=password], .pw-wrap > input[type=text] { padding-right: 46px; font-size: 16px; }
+  label.field > span.pw-wrap { font-size: 16px; }
   .pw-toggle { width: 40px; height: 40px; }
   .btn { min-height: 42px; border-radius: 10px; padding: 10px 14px; }
   .btn.small { min-height: 34px; padding: 7px 12px; font-size: 12.5px; border-radius: 999px; }
