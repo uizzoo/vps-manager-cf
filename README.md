@@ -1,4 +1,4 @@
-# vps-manager（Cloudflare Worker 版）
+# vps-manager-cf（vm）
 
 和旧版 Node 版是同一套东西：粘贴识别 VPS → 网页里 SSH 上去装 sbm/fscarmen → 读回节点 → 推到 Sub-Store。
 区别只有「跑在哪」：这里是 **Worker + D1 + Durable Objects（WebSSH）+ 静态资源**，不用 Containers，也不用长期在线的 VPS 面板。
@@ -35,34 +35,119 @@ src/deploy.mjs    部署计划（从 Node 版原样复制，纯 JS）
 src/parser.mjs    粘贴文本解析（原样复制）
 src/substore.mjs  Sub-Store 客户端（fetch 实现）
 web/              前端（终端页为 xterm.js WebSSH）
-migrations/0001_init.sql
+migrations/0001_init.sql / 0002_deploy_options.sql
 scripts/patch-ssh2.mjs
 wrangler.toml
 ```
 
-## 部署步骤
+## 手动部署到 Cloudflare（控制台教程）
+
+> 先说清：vm **不能**像单文件 Worker 那样把 `src/index.js` 粘贴到控制台就完事。它有 `ssh2` 依赖（部署前要打补丁）、`web/` 静态资源、D1 数据库和 Durable Object，必须打包部署。下面是「控制台建资源 + 连接 GitHub 仓库部署」的手动流程，不需要在自己电脑装 Node；最后也给了本地 wrangler 方式。
+
+### 准备
+
+- 一个 Cloudflare 账号；
+- 本仓库已推到你的 GitHub（Fork 或自己的仓库均可）；
+- 可选：一个已接入同一 CF 账号的域名（绑自定义域用；没有就用 `*.workers.dev`）。
+
+### 第 1 步：在控制台创建 D1 数据库
+
+1. 打开 [Cloudflare 控制台](https://dash.cloudflare.com/) → 左侧 **存储和数据库（Storage & Databases）→ D1 SQL 数据库**；
+2. 点 **创建数据库（Create database）**，名称填 `vps-manager`，创建；
+3. 进入该数据库，记下页面上的 **数据库 ID（database_id）**，下一步要用。
+
+### 第 2 步：把 database_id 填回仓库
+
+打开仓库根目录 `wrangler.toml`，把占位符换成上一步的 ID：
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "vps-manager"
+database_id = "把这里换成你的 D1 database_id"
+```
+
+在 GitHub 网页上直接编辑提交即可。**这一步没做，部署会失败或连不上数据库。** 其余绑定（`ASSETS` 静态资源、`SSH_SESSIONS` Durable Object、`nodejs_compat`、每分钟 Cron）都已写在 `wrangler.toml` 里，部署时自动生效，不用在控制台逐个添加。
+
+### 第 3 步：在 D1 控制台建表（执行迁移 SQL）
+
+1. 控制台 → D1 → `vps-manager` → **控制台（Console）** 页签；
+2. 打开仓库 `migrations/0001_init.sql`，把全文粘贴到查询框，执行；
+3. 再打开 `migrations/0002_deploy_options.sql`，粘贴执行（只执行一次；重复执行会报 duplicate column，属正常，忽略即可）。
+
+说明：Worker 启动时也会自动幂等建表（`ensureSchema`），手动执行是为了部署前就把表建好、方便排查；两边都做不会冲突。
+
+### 第 4 步：创建 Worker 并连接 GitHub 仓库
+
+1. 控制台 → **Workers 和 Pages（Workers & Pages）→ 创建（Create）→ 导入仓库 / 连接 Git（Import a repository）**，授权 GitHub 后选择本仓库；
+2. 项目名填 `vps-manager`（须与 `wrangler.toml` 的 `name` 一致）；
+3. 构建设置：
+   - **根目录（Root directory）**：`/`（仓库根目录）；
+   - **构建命令（Build command）**：`npm ci`
+   - **部署命令（Deploy command）**：`npm run deploy`
+   
+   ⚠️ 部署命令不能用默认的 `npx wrangler deploy`：`npm run deploy` 会先执行 `scripts/patch-ssh2.mjs` 给 ssh2 打补丁再打包，跳过补丁 SSH 会直接报错。
+4. 保存并部署，等构建日志出现部署成功和 `*.workers.dev` 地址。
+
+首次部署会按 `wrangler.toml` 的 `[[migrations]]` 自动创建 Durable Object 类 `SshSession`（SQLite 存储类，免费版可用），无需手动建。
+
+### 第 5 步：设置主密码 Secret
+
+1. 控制台 → Workers 和 Pages → `vps-manager` → **设置（Settings）→ 变量和机密（Variables and Secrets）**；
+2. 点 **添加（Add）**，类型选 **机密（Secret）**，名称填 `VPSM_PASSWORD`，值填你的登录主密码，保存部署。
+
+以后改主密码：改这个 Secret 即可，旧登录会话会自动失效，需要重新登录。不要把主密码写进代码或 `wrangler.toml`。
+
+### 第 6 步：核对绑定与定时任务
+
+在 `vps-manager` 的 **设置 → 绑定（Bindings）** 里应能看到三项（部署自动写入，只需核对，不要改名）：
+
+| 绑定名 | 类型 | 指向 |
+|---|---|---|
+| `DB` | D1 数据库 | `vps-manager` |
+| `ASSETS` | 静态资源 | `web/` 目录 |
+| `SSH_SESSIONS` | Durable Object | `SshSession` 类 |
+
+**设置 → 触发器（Triggers）** 里应有一条 Cron `* * * * *`（每分钟收尾部署状态、按设置间隔推送 Sub-Store）。没有就手动添加同一条。
+
+### 第 7 步：绑定自定义域名（可选）
+
+1. `vps-manager` → **设置 → 域和路由（Domains & Routes）→ 添加（Add）→ 自定义域（Custom domain）**；
+2. 输入域名（如 `vm.example.com`，须在同一 CF 账号下），确认后 CF 自动建 DNS 记录并签证书；
+3. 等状态变为有效后用该域名访问。`workers.dev` 地址也可在同一页开关。
+
+### 第 8 步：验收
+
+1. 打开部署地址，应看到登录页，用 `VPSM_PASSWORD` 登录；
+2. 添加一台 VPS，点「测试连接」应成功；
+3. 打开「终端」标签页，应能进入 WebSSH 长连接终端（能跑 `top` / `vim`，窗口缩放正常）；
+4. 部署一个节点，确认能读回节点并推送 Sub-Store。
+
+### 更新版本
+
+把新代码推到 GitHub 仓库后，CF 会自动重新构建部署（构建/部署命令同上）。若新版带新的 `migrations/*.sql`，先按第 3 步在 D1 控制台执行新 SQL，再推送代码。
+
+### 常见问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| 部署失败，提示 database_id 无效 | 第 2 步没填或填错 D1 ID |
+| 登录提示还没设置主密码 | 第 5 步 Secret 没加，或名称不是 `VPSM_PASSWORD` |
+| SSH 连接报错 / `.node` 相关错误 | 部署命令用了默认 wrangler，没跑 ssh2 补丁；改回 `npm run deploy` |
+| 终端页报错，其余正常 | `SSH_SESSIONS` DO 绑定缺失或账号不支持 DO；核对第 6 步绑定 |
+| 页面打开是空白/404 | `ASSETS` 绑定缺失，或根目录填错（应为仓库根目录） |
+
+### 本地 wrangler 部署（可选）
 
 ```bash
 cd vps-manager-cf
-
-# 1) 建 D1（记下返回的 database_id 填回 wrangler.toml）
-NODE_OPTIONS=--dns-result-order=ipv4first CLOUDFLARE_API_TOKEN=<token> \
-  npx wrangler d1 create vps-manager
-
-# 2) 建表
-NODE_OPTIONS=--dns-result-order=ipv4first CLOUDFLARE_API_TOKEN=<token> \
-  npx wrangler d1 migrations apply vps-manager --remote
-
-# 3) 主密码（登录用）
-NODE_OPTIONS=--dns-result-order=ipv4first CLOUDFLARE_API_TOKEN=<token> \
-  npx wrangler secret put VPSM_PASSWORD --name vps-manager
-
-# 4) 部署（会自动 patch ssh2 再打包）
-NODE_OPTIONS=--dns-result-order=ipv4first CLOUDFLARE_API_TOKEN=<token> \
-  npm run deploy
+npm ci
+npx wrangler login
+npx wrangler d1 create vps-manager        # 记下 database_id 填回 wrangler.toml
+npx wrangler d1 migrations apply vps-manager --remote
+npx wrangler secret put VPSM_PASSWORD --name vps-manager
+npm run deploy                            # 自动 patch ssh2 再打包部署
 ```
-
-部署后地址是 `https://vps-manager.<你的 workers.dev 子域>.workers.dev`。
 
 ## 本地开发
 
@@ -72,66 +157,13 @@ printf 'VPSM_PASSWORD=change-me\n' > .dev.vars
 npm run dev        # http://127.0.0.1:8788 ，D1 走本地 sqlite
 ```
 
-## 已经验证过的（2026-12-16，本机 wrangler dev + 本地 sshd）
-
-- `wrangler deploy --dry-run` 打包成功：805 KiB（gzip 148 KiB），无 `.node` loader 报错；
-- `/api/session` 未登录、`/api/state` 401、登录后 200；
-- `/api/vps/1/test` 返回 `CONNECTED / Linux ... / curl-ok / tar-ok`；
-- `/api/vps/1/exec` 返回命令输出与退出码；
-- `/api/vps/1/deploy` 点火后台脚本，`/api/deployments/1/log` 拿到 curl 失败日志与退出码 35，状态自动置 failed；
-- 构造一个退出码 0 的部署记录后轮询：日志增量正确、状态转 `ok`、自动同步出 2 个节点；
-- 静态资源 `/`、`/app.js`、SPA 深路由回落都正常。
-
 ## 限制
 
 - 只能用 AES-CTR：老服务器如果关掉了 ctr 会连不上（现代 OpenSSH 默认都开）；
 - Worker CPU 默认 30 秒/请求：单次 SSH 命令别跑太久（一次性命令限制 120 秒，轮询本身很快）；
 - WebSSH 需要 Durable Objects 绑定（部署自动迁移）；xterm.js 走 CDN，离线/被墙时退到备用终端；
 - 密码/私钥明文存 D1（和 Node 版一样，属于自用面板），要更稳可以后续加 KMS 或改存 Workers Secrets；
-- 定时任务只做「把已存节点推到 Sub-Store」，不会主动连 VPS 拉新链接（cron 每 10 分钟一次，可在 wrangler.toml 调整）。
-
-## 2026-12-17 的四项修复
-
-1. **TCP 端口里冒出 UDP 端口**：`src/api.js` 写回 `ports_tcp/ports_udp` 时按 `item.network` 分组，但协议定义里只有 `kind` 字段（network 恒为 undefined）⇒ 所有端口都被算进 TCP。现改为 `splitAssignedPorts()`（`src/deploy.mjs`）按 `kind` 拆分；前端回填顺序也改成「先用户上次手填的，再上次实际分配到的」，TCP/UDP 各取各的。
-2. **Argo 并入协议列表**：部署页协议 chips 末尾多一个「Argo 隧道」，选中才显示 Argo 配置卡（模式 / token / 域名 / 传输），不选就整块隐藏，下发 `argoMode: "none"`。
-3. **执行日志框不再塌成一条线**：固定最小高度 190px，未部署时显示空态说明（连接 → 下载脚本 → 装依赖 → 建节点 → 上报 Sub-Store）；右上状态标签「等待开始 → 输出中（实时）→ 部署完成 / 部署失败」。
-4. **命令页可以直接连 SSH**：新增「连接 SSH」按钮，连上后提示符变成 `user@host:cwd $`，支持回车执行、上下键翻历史、清屏；每条命令自动带 `cd <上次目录>` 并回读 `$PWD`，目录能一路跟着走（内部标记 `__VPSM_PWD__` 在渲染前剥掉，不会显示）。
-
-回归测试：`npm test` 10 条（新增端口分组与 UI 结构断言）；另有 happy-dom 运行时脚本验证端口回填、Argo 卡显隐、下发参数与命令页会话逻辑。
-
-## 2026-12-17 手机端适配
-
-按手机（≤820px）重排了界面，桌面布局不变：
-
-- 顶栏：不换行、可横向滑动，窄屏隐藏副标题；≤420px 隐藏左侧品牌字，把宽度留给「同步全部 / 设置 / 退出」。
-- 主区域：侧栏变成横向滑动的 VPS 卡片条（每张约 210px），内容区单列；`grid-2 / grid-3` 在手机上一律单列。
-- 标签栏：横向滑动不换行，并在内容区滚动时吸顶，长页面里随时能切页。
-- 输入框统一 16px，避免 iOS 聚焦自动放大；按钮最小 38px（小按钮 32px）、chip 36px，命令页输入框 34px，单手好点。
-- 弹窗变成底部弹层（宽 100%、最高 92dvh、圆角在上），按钮可换行，底部留 `env(safe-area-inset-bottom)`。
-- 高度用 `100dvh` 兜底（`100vh` 在前），移动浏览器地址栏收起/展开时不会出现半截滚动；顶栏留 `env(safe-area-inset-top)` 刘海位。
-- 日志/代码块最高 45dvh 内部滚动，长 URI 自动换行（`.pre` 本来就是 `pre-wrap + break-all`）。
-- 关掉了 `-webkit-text-size-adjust`，防止横竖屏切换时字被放大。
-
-验证方式（无头 Chromium 159，真实 DOM 度量，不是目测）：390×844 / 360×740 / 320×640 三档，逐个标签页（部署 / 节点 / 文件 / 命令 / 信息）加设置弹窗，断言 `document.scrollWidth == innerWidth`（无横向溢出）、没有元素右边界越界、没有文本被裁切、没有小于 30px 的点按目标；另外用 1440 / 1200 / 1024 / 900 / 820 / 768 / 430 回归桌面与平板（1440 仍是 300px 侧栏 + 内容区，≤820 才变单列）。
-
-## 2026-12-18 手机端重做（App 化）
-
-上一版只是把桌面布局压成单列，手机上看还是「缩小版网页」。这一版按手机重做：
-
-- 标签栏改成**固定在底部的五项导航**（部署 / 节点 / 文件 / 命令 / 信息）。每项带 20px 图标，图标用 `mask-image` 内嵌 SVG、颜色走 `currentColor`：未选中是灰字，选中时图标变强调色、文字变白并加一层胶囊底。导航整体 65px 高，内容区因此底部留 96px，滚到底也不会被压住。
-- 侧栏变成顶部的**横向 VPS 卡带**：卡片 184–192px、`scroll-snap` 吸附、隐藏滚动条；选中卡片用强调色描边加光晕，状态点仍在名字左边。
-- 卡片圆角 14px、内边距 14px；卡片标题 12.5px muted，前面加一条 3px 强调色竖线；表单字段 44px 高、16px 字，`grid-2 / grid-3` 一律单列。
-- 内容表头（VPS 名 + 测试连接 / 重新同步）在手机上改成「标题独占一行、两个按钮等宽并排」，不再出现按钮一上一下的错位。
-- 弹窗变**底部抽屉**：18px 上圆角 + 顶部把手条，最高 88dvh，操作按钮等宽排布，底部留 `env(safe-area-inset-bottom)`。
-- 提示（toast）浮在底部导航之上（88px），不会盖住导航；`.pre` / 日志框最高 46–50dvh 内部滚动。
-- 桌面端完全不受影响：>820px 仍是 300px 侧栏 + 顶部标签栏，也没有图标（`@media (max-width: 820px)` 之外的规则一行没动）。
-
-验证（无头 Chromium 159 + CDP 真实 DOM 度量，不是目测）：
-
-- 390×844 / 360×740 / 320×640 三档：底部导航 `position: fixed` 且底边正好贴 `innerHeight`（无缝隙）、5 个标签各 52px 高、内容滚到底时最后一张卡片距导航 41–42px、`document.scrollWidth == innerWidth`、0 个越界元素、0 个小于 32px 的点按目标。
-- 逐个标签页（部署 / 节点 / 文件 / 命令 / 信息）+ 设置抽屉 + 登录页截图存档。
-- 桌面回归 1440 / 1024 / 900 / 830 / 821：侧栏仍是 300 / 240px、标签栏仍 `position: static`、`::before` 图标 `content` 为 `none`（不渲染）。
-- `npm test` 19/19（其中 tests/mobile.test.mjs 9 条按新设计重写）。
+- 定时任务只做「把已存节点推到 Sub-Store」，不会主动连 VPS 拉新链接（Cron 每分钟触发，Sub-Store 推送间隔在设置里调整）。
 
 ## 端口范围写法
 
