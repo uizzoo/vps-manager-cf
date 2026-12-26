@@ -33,9 +33,13 @@ test("sbm 自动选内核：xhttp+hy2 走 xray（xrpt），绝不用 vxpt 冒充
   assert.match(plan.command, /bash '\/tmp\/vpsm-sbm-install-[a-z0-9]+\.sh' rep < \/dev\/null/);
   assert.equal(plan.command.indexOf(" ins "), -1);
   assert.equal(plan.command.indexOf("MMB_"), -1);
-  // 单内核：清 sing-box / mihomo 旧节点
+  // 单内核：清 sing-box / mihomo 旧节点，且必须在安装前清（旧套件占同端口会让新装失败）
   assert.match(plan.command, /sbm delall/);
   assert.match(plan.command, /mmb rm/);
+  assert.match(plan.command, /vless-argo/);
+  assert.match(plan.command, /mmb service stop/);
+  assert.ok(plan.command.indexOf("sbm delall") < plan.command.indexOf("KERNEL=xray"), "清理旧套件应在安装前");
+  assert.ok(plan.command.indexOf("mmb service stop") < plan.command.indexOf("KERNEL=xray"), "停 mihomo 应在安装前");
 });
 
 test("sbm 自动选内核矩阵：sing-box 优先，xhttp 混 anytls/snell 走 mihomo", () => {
