@@ -1,7 +1,7 @@
 # vps-manager（Cloudflare Worker 版）
 
 和旧版 Node 版是同一套东西：粘贴识别 VPS → 网页里 SSH 上去装 sbm/fscarmen → 读回节点 → 推到 Sub-Store。
-区别只有「跑在哪」：这里是 **Worker + D1 + 静态资源**，不用 Containers，也不用长期在线的 VPS 面板。
+区别只有「跑在哪」：这里是 **Worker + D1 + Durable Objects（WebSSH）+ 静态资源**，不用 Containers，也不用长期在线的 VPS 面板。
 
 ## 为什么 Worker 能 SSH（实测结论）
 
@@ -10,17 +10,16 @@
 - 需要给 ssh2 打两个补丁去掉 `.node` 原生模块，并在入口第一行 shim 掉 `__dirname`（详见 `scripts/patch-ssh2.mjs` 与 `src/shim.js`，`npm run dev` / `npm run deploy` 会自动执行）；
 - 实测：Worker 里对本地 sshd 执行 `echo HELLO; id -un; uname -s` 返回 `HELLO / vpsmtest / Linux`，退出码 0。
 
-## 为什么不是 WebSSH 那种长连接
+## WebSSH 长连接终端
 
-Worker 里没有可监听的 TCP/WS 服务端（`net.Server` 不支持）。但「部署节点」这件事本来就不需要长连接，所以架构是：
+「终端」标签页是真 PTY 长连接（架构思路参考 [cmliu/CF-Workers-WebSSH](https://github.com/cmliu/CF-Workers-WebSSH) 的 Durable Object + WebSocket + xterm.js 方案，代码为本项目独立实现，未复制其源码）：
 
-1. `POST /api/vps/:id/deploy`：把安装命令写成脚本 `base64` 传到远端 `/tmp/vpsm-<stamp>.sh`，用 `setsid nohup bash ... &` 点火，立刻返回；
-2. `GET /api/deployments/:id/log?after=N`：前端每 1.2 秒轮询一次，每次新开一条 SSH 短连接 `tail -c +N+1` 取增量；
-3. 看到退出码那一刻，接口顺手把状态落库，并触发「读链接 → 写 nodes 表 → 推 Sub-Store」。
+1. 浏览器连 `GET /api/vps/:id/terminal/ws`，入口先验登录会话与同源，再把请求转给 Durable Object（`SSH_SESSIONS`，每条连接一个实例）；
+2. DO 用 D1 里的凭据（密码/私钥、主机指纹校验、AES-CTR 限定同前）建 ssh2 连接并打开 PTY shell，凭据不下发浏览器；
+3. 浏览器用 xterm.js（jsDelivr CDN + SRI 校验，加载失败自动退到备用 textarea 终端）渲染，输入/输出/resize 经 WebSocket 双向转发，25 秒 ping 保活，SSH 层 keepalive 10 秒；
+4. 空闲 30 分钟或单会话 4 小时自动断开。部署/文件等一次性操作仍走短连接，不受影响。
 
-好处：浏览器关掉、手机断网都不影响远端安装；Worker 也不会因为一次请求跑太久被掐。
-
-“命令”标签页因此是一次性命令（最长 120 秒），不是交互式 shell。要真正开 shell 请在本机 `ssh`。
+部署时 `wrangler deploy` 会按 `wrangler.toml` 的 `[[migrations]]` 自动创建 DO 类，无需手动建。注意：免费版 Workers 的 Durable Objects 需 SQLite 存储类（已配 `new_sqlite_classes`）；若账号不支持 DO，终端页会报错，其余功能正常。
 
 ## 目录
 
@@ -28,13 +27,14 @@ Worker 里没有可监听的 TCP/WS 服务端（`net.Server` 不支持）。但�
 src/index.js      Worker 入口：/api/login、/api/session、会话校验、静态资源
 src/api.js        路由（与 Node 版路径一致，前端不用改）
 src/ssh.js        ssh2 封装：exec / 读写远端文件 / 列目录 / 后台点火 / 轮询日志
+src/webssh.js     WebSSH：Durable Object 持有 PTY，WebSocket 转发输入/输出/resize
 src/db.js         D1 存储（vps / deployments / nodes / settings / sessions / events）
 src/auth.js       PBKDF2-SHA256 密码 + 随机 token 会话
 src/sync.js       取节点链接 → 落库 → 推 Sub-Store
 src/deploy.mjs    部署计划（从 Node 版原样复制，纯 JS）
 src/parser.mjs    粘贴文本解析（原样复制）
 src/substore.mjs  Sub-Store 客户端（fetch 实现）
-web/              前端（原样复用 Node 版，只有“终端”改成“命令”）
+web/              前端（终端页为 xterm.js WebSSH）
 migrations/0001_init.sql
 scripts/patch-ssh2.mjs
 wrangler.toml
@@ -86,7 +86,7 @@ npm run dev        # http://127.0.0.1:8788 ，D1 走本地 sqlite
 
 - 只能用 AES-CTR：老服务器如果关掉了 ctr 会连不上（现代 OpenSSH 默认都开）；
 - Worker CPU 默认 30 秒/请求：单次 SSH 命令别跑太久（一次性命令限制 120 秒，轮询本身很快）；
-- 没有真正的 PTY：命令页的「连接 SSH」是逐条命令各建一次连接（当前目录用 cd 保持），不是真交互式 shell；
+- WebSSH 需要 Durable Objects 绑定（部署自动迁移）；xterm.js 走 CDN，离线/被墙时退到备用终端；
 - 密码/私钥明文存 D1（和 Node 版一样，属于自用面板），要更稳可以后续加 KMS 或改存 Workers Secrets；
 - 定时任务只做「把已存节点推到 Sub-Store」，不会主动连 VPS 拉新链接（cron 每 10 分钟一次，可在 wrangler.toml 调整）。
 

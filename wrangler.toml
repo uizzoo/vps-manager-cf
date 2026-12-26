@@ -23,3 +23,11 @@ crons = ["* * * * *"]
 
 [dev]
 port = 8788
+
+[[durable_objects.bindings]]
+name = "SSH_SESSIONS"
+class_name = "SshSession"
+
+[[migrations]]
+tag = "v1-ssh-sessions"
+new_sqlite_classes = ["SshSession"]
