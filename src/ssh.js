@@ -6,6 +6,34 @@ const CIPHERS = ["aes128-ctr", "aes256-ctr"];
 const DEFAULT_TIMEOUT = 60000;
 const CONNECT_TIMEOUT = 25000;
 
+// 主机指纹归一化：ssh2 的 hostHash=sha256 回调给的是 hex，而 OpenSSH 显示的是
+// SHA256:<base64>，用户两种都可能填。统一转成小写 hex 再比；无法识别的格式返回 ""（校验时一律拒绝）。
+export function normalizeFingerprint(value) {
+  let text = String(value == null ? "" : value).trim().replace(/^SHA256:/i, "").trim();
+  if (!text) return "";
+  const hex = text.replace(/[:\s]/g, "");
+  if (/^[0-9a-fA-F]{64}$/.test(hex)) return hex.toLowerCase();
+  // OpenSSH base64：32 字节 => 43 字符 + 可选 "=" 填充，也容忍 base64url。
+  text = text.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+  if (!/^[A-Za-z0-9+/]{43}$/.test(text)) return "";
+  try {
+    const binary = atob(text + "=");
+    if (binary.length !== 32) return "";
+    return Array.from(binary, (ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  } catch {
+    return "";
+  }
+}
+
+export function fingerprintMatches(expected, actual) {
+  const want = normalizeFingerprint(expected);
+  const got = normalizeFingerprint(actual);
+  if (!want || !got || want.length !== got.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i += 1) diff |= want.charCodeAt(i) ^ got.charCodeAt(i);
+  return diff === 0;
+}
+
 export function connectionOptions(vps, options = {}) {
   const config = {
     host: String(vps.host || ""),
@@ -21,10 +49,11 @@ export function connectionOptions(vps, options = {}) {
   } else {
     config.password = String(vps.password || "");
   }
-  const expectedFp = String(vps.host_fingerprint || vps.hostFingerprint || "").trim().replace(/^SHA256:/i, "").replace(/=+$/, "");
+  const expectedFp = String(vps.host_fingerprint || vps.hostFingerprint || "").trim();
   if (expectedFp) {
     config.hostHash = "sha256";
-    config.hostVerifier = (fp) => String(fp || "").replace(/^SHA256:/i, "").replace(/=+$/, "") === expectedFp;
+    // 填了指纹就必须校验：格式无法识别时 fingerprintMatches 恒为 false（fail-closed），不会静默放行。
+    config.hostVerifier = (fp) => fingerprintMatches(expectedFp, fp);
   }
   if (options.hostHash) config.hostHash = options.hostHash;
   if (typeof options.hostVerifier === "function") config.hostVerifier = options.hostVerifier;
@@ -75,17 +104,25 @@ export async function exec(vps, command, options = {}) {
         reject(error);
         return;
       }
+      // stdout/stderr 各用一个流式解码器：共用会把两路的半截多字节字符拼坏，
+      // 逐 chunk toString 也会在分片边界产生乱码。close 时 flush 尾巴。
+      const stdoutDecoder = new TextDecoder();
+      const stderrDecoder = new TextDecoder();
       stream.on("data", (chunk) => {
-        const text = chunk.toString("utf8");
+        const text = stdoutDecoder.decode(chunk, { stream: true });
         stdout += text;
-        if (options.onStdout) options.onStdout(text);
+        if (text && options.onStdout) options.onStdout(text);
       });
       stream.stderr.on("data", (chunk) => {
-        const text = chunk.toString("utf8");
+        const text = stderrDecoder.decode(chunk, { stream: true });
         stderr += text;
-        if (options.onStderr) options.onStderr(text);
+        if (text && options.onStderr) options.onStderr(text);
       });
       stream.on("close", (code) => {
+        const tailOut = stdoutDecoder.decode();
+        const tailErr = stderrDecoder.decode();
+        if (tailOut) { stdout += tailOut; if (options.onStdout) options.onStdout(tailOut); }
+        if (tailErr) { stderr += tailErr; if (options.onStderr) options.onStderr(tailErr); }
         finish({ code: typeof code === "number" ? code : (stream.exitCode || 255), stdout, stderr });
       });
     });
@@ -157,9 +194,35 @@ export async function listDir(vps, path) {
   return entries;
 }
 
+// 远端路径归一化（纯词法，不碰远端文件系统）：折叠 //、. 与 ..，.. 不能越过根。
+// 否则 /etc/.、//etc、/tmp/../etc 这类写法能绕过下面的系统路径黑名单。
+export function normalizeRemotePath(path) {
+  const target = String(path == null ? "" : path).trim();
+  if (!target.startsWith("/") || /[\0-\x1f\x7f]/.test(target)) return "";
+  const parts = [];
+  for (const part of target.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { parts.pop(); continue; }
+    parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+
+const PROTECTED_REMOVE_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
+// 这些系统子树整体拒绝（含子路径）；/root、/home、/var、/usr/local、/opt 等用户数据区只护根目录本身，子路径可删。
+const PROTECTED_REMOVE_SUBTREES = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib64", "/usr/sbin", "/var/lib"];
+
+export function isProtectedRemovePath(path) {
+  const normalized = normalizeRemotePath(path);
+  if (!normalized) return true;
+  if (PROTECTED_REMOVE_ROOTS.includes(normalized)) return true;
+  return PROTECTED_REMOVE_SUBTREES.some((root) => normalized === root || normalized.startsWith(root + "/"));
+}
+
 export async function removeRemote(vps, path) {
-  const target = String(path || "").trim();
-  if (!target.startsWith("/") || ["/", "/etc", "/usr", "/var", "/root", "/home", "/bin", "/sbin", "/lib", "/boot"].includes(target.replace(/\/+$/, "") || "/")) throw new Error("拒绝删除系统路径：" + target);
+  const target = normalizeRemotePath(path);
+  if (!target || isProtectedRemovePath(target)) throw new Error("拒绝删除系统路径：" + String(path || ""));
+  // 用归一化后的路径执行：不带尾斜杠时 rm -rf 对符号链接只删链接本身，不跟随到目标。
   const result = await exec(vps, "rm -rf -- " + shellQuote(target), { timeoutMs: 30000 });
   if (result.code !== 0) throw new Error("删除远端路径失败：" + (result.stderr || ("退出码 " + result.code)));
   return true;
@@ -221,4 +284,4 @@ export async function pollLog(vps, paths, after) {
     code: result.code
   };
 }
-export default { connectionOptions, openClient, exec, readRemoteFile, writeRemoteFile, listDir, removeRemote, startDetached, pollLog, shellQuote };
+export default { connectionOptions, openClient, exec, readRemoteFile, writeRemoteFile, listDir, removeRemote, startDetached, pollLog, shellQuote, normalizeFingerprint, fingerprintMatches, normalizeRemotePath, isProtectedRemovePath };

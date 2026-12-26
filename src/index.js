@@ -2,7 +2,7 @@ import "./shim.js";
 import { SCHEMA, createStore } from "./db.js";
 import { routeApi, settleDeployment } from "./api.js";
 import { pushAll } from "./sync.js";
-import { verifyPassword, createSession, readSession, parseCookies, sessionCookie, SESSION_TTL } from "./auth.js";
+import { ensureAuth, verifyPassword, createSession, readSession, parseCookies, sessionCookie, SESSION_TTL } from "./auth.js";
 import { SshSession, encodeVpsHeader } from "./webssh.js";
 
 export { SshSession };
@@ -85,7 +85,7 @@ export default {
         const ip = request.headers.get("cf-connecting-ip") || "local";
         const check = await verifyPassword(env, store, body.password, ip);
         if (!check.ok) return json({ ok: false, error: check.error }, 401);
-        const session = await createSession(store);
+        const session = await createSession(store, check.config);
         const response = json({ ok: true, expiresAt: session.expiresAt });
         response.headers.append("set-cookie", sessionCookie(session.token, Math.floor(SESSION_TTL / 1000)));
         await store.logEvent("auth", "登录成功（" + ip + "）", null);
@@ -104,11 +104,12 @@ export default {
     }
 
     const cookies = parseCookies(request);
-    const session = await readSession(store, cookies.vpsm);
+    // 每个请求都同步一次主密码状态：VPSM_PASSWORD 改了/删了，旧会话立刻失效，不等下次登录。
+    const authConfig = await ensureAuth(env, store);
+    const session = await readSession(store, cookies.vpsm, authConfig);
 
     if (path === "/api/session" && method === "GET") {
-      const configured = Boolean(await store.getSetting("auth.config")) || Boolean(String(env.VPSM_PASSWORD || "").trim());
-      return json({ ok: true, authenticated: Boolean(session), expiresAt: session ? session.expiresAt : "", configured });
+      return json({ ok: true, authenticated: Boolean(session), expiresAt: session ? session.expiresAt : "", configured: Boolean(authConfig) });
     }
 
     if (!session) return json({ ok: false, error: "需要登录。" }, 401);
@@ -125,11 +126,13 @@ export default {
       const row = await store.getVpsRow(Number(wsMatch[1]));
       if (!row) return json({ ok: false, error: "VPS 不存在。" }, 404);
       const stub = env.SSH_SESSIONS.get(env.SSH_SESSIONS.idFromName("vps-" + row.id + "-" + crypto.randomUUID()));
+      // 入站 Request 的 headers 不可变，要删 cookie 并注入内部凭据头只能构造新 Request；
+      // 以原 request 为底构造，保留 method/url/upgrade 等属性，只替换 headers。
       const headers = new Headers(request.headers);
       headers.delete("cookie");
       headers.set("x-vpsm-vps", encodeVpsHeader(row));
       await store.logEvent("ssh", "WebSSH 连接：" + row.host, row.id);
-      return stub.fetch(new Request(request.url, { method: "GET", headers }));
+      return stub.fetch(new Request(request, { headers }));
     }
 
     return await routeApi(request, env, ctx, store, session);
