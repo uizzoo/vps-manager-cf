@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>vps-manager</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="login" class="login-wrap hidden">
+  <form class="login-card" id="loginForm">
+    <h1>vps-manager</h1>
+    <p>输入管理密码进入（Worker 的 VPSM_PASSWORD secret）。</p>
+    <label class="field"><span>密码</span><span class="pw-wrap"><input type="password" id="password" autocomplete="current-password" autofocus><button type="button" class="pw-toggle" aria-label="显示密码" aria-pressed="false" title="显示/隐藏密码"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+    <button class="btn primary" type="submit" style="width:100%">进入</button>
+    <p id="loginError" class="status-bad hidden" style="margin:10px 0 0;font-size:12px"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand">vps-manager</div>
+    <span class="muted topbar-sub" style="font-size:12px">Worker 版 · SSH 部署 · 节点同步 · Sub-Store</span>
+    <div class="grow"></div>
+    <button class="btn small" id="btnSyncAll">同步全部</button>
+    <button class="btn small" id="btnSettings">设置</button>
+    <button class="btn small" id="btnLogout">退出</button>
+  </header>
+  <div class="main">
+    <aside class="sidebar">
+      <div class="row" style="margin-bottom:10px">
+        <h2 style="margin:0">VPS</h2>
+        <div class="grow"></div>
+        <button class="btn small primary" id="btnAddVps">添加</button>
+      </div>
+      <div id="vpsList"></div>
+    </aside>
+    <main class="content" id="content"><div class="empty">左边添加一台 VPS 开始。</div></main>
+  </div>
+</div>
+
+<div id="modalHost"></div>
+<script src="/app.js"></script>
+</body>
+</html>
