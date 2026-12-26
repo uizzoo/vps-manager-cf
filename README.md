@@ -33,6 +33,8 @@ sbm 部署一次只用一个内核，按勾选协议自动选择（部署页会�
 
 部署时 `wrangler deploy` 会按 `wrangler.toml` 的 `[[migrations]]` 自动创建 DO 类，无需手动建。注意：免费版 Workers 的 Durable Objects 需 SQLite 存储类（已配 `new_sqlite_classes`）；若账号不支持 DO，终端页会报错，其余功能正常。
 
+成本与断开说明：终端连着期间 DO 实例保持活跃，会按 Durable Objects 的时长/请求计费（免费额度内一般够自用，但别把终端长期挂着不用，空闲 30 分钟会自动断）。Worker 重新部署、DO 实例被 Cloudflare 重启/迁移时，正在用的终端会直接断开，刷新页面重新连接即可，远端 shell 里的进程也会随 SSH 断开而结束（长任务请用 `tmux`/`screen`/`nohup`）。主机指纹可填 OpenSSH 显示的 `SHA256:<base64>`，也可填 64 位 hex，两种格式都会校验。
+
 ## 目录
 
 ```text
@@ -108,7 +110,7 @@ database_id = "把这里换成你的 D1 database_id"
 1. 控制台 → Workers 和 Pages → `vps-manager` → **设置（Settings）→ 变量和机密（Variables and Secrets）**；
 2. 点 **添加（Add）**，类型选 **机密（Secret）**，名称填 `VPSM_PASSWORD`，值填你的登录主密码，保存部署。
 
-以后改主密码：改这个 Secret 即可，旧登录会话会自动失效，需要重新登录。不要把主密码写进代码或 `wrangler.toml`。
+以后改主密码：改这个 Secret 即可，下一次请求时旧登录会话就会自动失效，需要用新密码重新登录；删掉这个 Secret 则所有会话立刻失效且无法登录，直到重新设置。不要把主密码写进代码或 `wrangler.toml`。
 
 ### 第 6 步：核对绑定与定时任务
 
@@ -138,6 +140,8 @@ database_id = "把这里换成你的 D1 database_id"
 ### 更新版本
 
 把新代码推到 GitHub 仓库后，CF 会自动重新构建部署（构建/部署命令同上）。若新版带新的 `migrations/*.sql`，先按第 3 步在 D1 控制台执行新 SQL，再推送代码。
+
+注意：升级后旧的登录会话可能失效（会话 token 格式变更时），打开页面若回到登录页，用 `VPSM_PASSWORD` 重新登录即可，数据不受影响。升级部署期间正在用的 WebSSH 终端也会断开，重连即可。
 
 ### 常见问题
 
